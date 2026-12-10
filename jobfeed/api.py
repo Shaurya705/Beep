@@ -9,36 +9,44 @@ from urllib.parse import parse_qs, urlsplit
 
 from jobfeed.feed import load, search
 
-DEFAULT_HOST = "127.0.0.1"
+DEFAULT_HOST = "0.0.0.0"
 DEFAULT_PORT = 8000
 DEFAULT_DATA_PATH = Path(__file__).resolve().parent.parent / "data" / "jobs.json"
 
 
 class JobFeedHandler(BaseHTTPRequestHandler):
-    """HTTP request handler exposing GET /jobs."""
+    """HTTP request handler exposing GET /jobs and health endpoints."""
 
     def log_message(self, format, *args):
         if not getattr(self.server, "quiet", False):
             super().log_message(format, *args)
 
-    def _send_json(self, status_code, payload):
+    def _send_json(self, status_code, payload, head_only=False):
         body = json.dumps(payload).encode("utf-8")
         self.send_response(int(status_code))
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Access-Control-Allow-Origin", "*")
         self.end_headers()
-        self.wfile.write(body)
+        if not head_only:
+            self.wfile.write(body)
 
     def _method_not_allowed(self):
         self._send_json(HTTPStatus.METHOD_NOT_ALLOWED, {"error": "Method not allowed"})
 
-    def do_GET(self):
+    def _handle_read(self, head_only=False):
         try:
             parsed = urlsplit(self.path)
             path = parsed.path.rstrip("/") or "/"
+            if path in ("/", "/health"):
+                self._send_json(
+                    HTTPStatus.OK,
+                    {"status": "ok", "endpoint": "/jobs"},
+                    head_only=head_only,
+                )
+                return
             if path != "/jobs":
-                self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"}, head_only=head_only)
                 return
 
             params = parse_qs(parsed.query, keep_blank_values=True)
@@ -56,6 +64,7 @@ class JobFeedHandler(BaseHTTPRequestHandler):
                     self._send_json(
                         HTTPStatus.BAD_REQUEST,
                         {"error": "Invalid fresher_only parameter"},
+                        head_only=head_only,
                     )
                     return
 
@@ -67,6 +76,7 @@ class JobFeedHandler(BaseHTTPRequestHandler):
                 self._send_json(
                     HTTPStatus.INTERNAL_SERVER_ERROR,
                     {"error": "Job data is unavailable"},
+                    head_only=head_only,
                 )
                 return
 
@@ -76,12 +86,19 @@ class JobFeedHandler(BaseHTTPRequestHandler):
                 role_contains=role_query,
                 fresher_only=fresher_only,
             )
-            self._send_json(HTTPStatus.OK, results)
+            self._send_json(HTTPStatus.OK, results, head_only=head_only)
         except Exception:
             self._send_json(
                 HTTPStatus.INTERNAL_SERVER_ERROR,
                 {"error": "Internal server error"},
+                head_only=head_only,
             )
+
+    def do_GET(self):
+        self._handle_read(head_only=False)
+
+    def do_HEAD(self):
+        self._handle_read(head_only=True)
 
     def do_POST(self):
         self._method_not_allowed()
@@ -107,12 +124,16 @@ class JobFeedServer(ThreadingHTTPServer):
 
 def create_server(host=None, port=None, data_path=None, quiet=False):
     """Create and configure the JobFeedServer instance."""
-    resolved_host = host if host is not None else os.environ.get("JOBFEED_HOST", DEFAULT_HOST)
-    resolved_port = int(port) if port is not None else int(os.environ.get("JOBFEED_PORT", DEFAULT_PORT))
+    resolved_host = host if host is not None else (os.environ.get("JOBFEED_HOST") or DEFAULT_HOST)
+    resolved_port = (
+        int(port)
+        if port is not None
+        else int(os.environ.get("PORT") or os.environ.get("JOBFEED_PORT") or DEFAULT_PORT)
+    )
     resolved_data = (
         Path(data_path)
         if data_path is not None
-        else Path(os.environ.get("JOBFEED_DATA_PATH", DEFAULT_DATA_PATH))
+        else Path(os.environ.get("JOBFEED_DATA_PATH") or DEFAULT_DATA_PATH)
     )
     return JobFeedServer((resolved_host, resolved_port), JobFeedHandler, data_path=resolved_data, quiet=quiet)
 
@@ -121,7 +142,7 @@ def run_server(host=None, port=None, data_path=None):
     """Start the HTTP server and serve until interrupted."""
     server = create_server(host=host, port=port, data_path=data_path)
     bound_host, bound_port = server.server_address
-    print(f"Job feed API listening on http://{bound_host}:{bound_port}/jobs")
+    print(f"Job feed API listening on http://{bound_host}:{bound_port}/jobs", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

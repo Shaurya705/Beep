@@ -1,6 +1,7 @@
 """Tiny job feed for freshers. Read data/jobs.json, clean it, and filter it."""
 from datetime import datetime, timezone
 import json
+from pathlib import Path
 import re
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
@@ -25,7 +26,10 @@ _TRACKING_PARAM_NAMES = {
 
 
 def load(path="data/jobs.json"):
-    with open(path, encoding="utf-8") as f:
+    target = Path(path)
+    if path == "data/jobs.json" and not target.exists():
+        target = Path(__file__).resolve().parent.parent / "data" / "jobs.json"
+    with open(target, encoding="utf-8") as f:
         return json.load(f)
 
 

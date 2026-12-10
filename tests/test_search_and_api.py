@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
-from jobfeed.api import DEFAULT_DATA_PATH, JobFeedHandler
+from jobfeed.api import DEFAULT_DATA_PATH, DEFAULT_HOST, JobFeedHandler, create_server
 from jobfeed.feed import dedupe, fresher_feed, load, min_years, normalize_city, search
 
 
@@ -250,3 +250,30 @@ def test_api_endpoints_and_error_handling(tmp_path):
     status, err = _dispatch("/jobs", data_path=corrupt_path)
     assert status == 500
     assert err == {"error": "Job data is unavailable"}
+
+    # Health & root endpoints
+    for route in ("/", "/health"):
+        status, health = _dispatch(route)
+        assert status == 200
+        assert health == {"status": "ok", "endpoint": "/jobs"}
+
+
+def test_render_host_port_and_cwd_independent_load(monkeypatch, tmp_path):
+    assert DEFAULT_HOST == "0.0.0.0"
+
+    # load() default path resolves even from an unrelated working directory
+    monkeypatch.chdir(tmp_path)
+    jobs = load()
+    assert len(jobs) == 325
+
+    # create_server respects Render's PORT env var and binds to 0.0.0.0 by default
+    monkeypatch.setenv("PORT", "0")
+    monkeypatch.delenv("JOBFEED_HOST", raising=False)
+    monkeypatch.delenv("JOBFEED_PORT", raising=False)
+    server = create_server(quiet=True)
+    try:
+        assert server.server_address[0] == "0.0.0.0"
+        assert server.server_address[1] > 0
+        assert server.data_path.is_file()
+    finally:
+        server.server_close()
